@@ -53,6 +53,6 @@ public class KeepAliveService extends Service {
         } else {
             startForeground(1, n);
         }
-        return START_STICKY;
+        return START_NOT_STICKY;
     }
 }
