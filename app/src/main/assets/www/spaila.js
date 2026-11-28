@@ -115,6 +115,34 @@
     openWhatsApp: function (phone, message) {
       send("openWhatsApp", [String(phone || ""), String(message || "")]);
     },
+    // Captures a photo using phone camera and returns base64 data URL
+    takePhoto: function () {
+      return sendAndWait("takePhoto", []);
+    },
+    // Picks a photo from gallery and returns base64 data URL
+    pickPhoto: function () {
+      return sendAndWait("pickPhoto", []);
+    },
+    // Starts microphone audio recording
+    startRecordingAudio: function () {
+      return sendAndWait("startRecordingAudio", []);
+    },
+    // Stops microphone audio recording and returns file path
+    stopRecordingAudio: function () {
+      return sendAndWait("stopRecordingAudio", []);
+    },
+    // Gets GPS location: Promise<{ latitude, longitude, accuracy, provider }>
+    getLocation: function () {
+      return sendAndWait("getLocation", []);
+    },
+    // Saves a file into public Downloads
+    saveFile: function (filename, content) {
+      return sendAndWait("saveFile", [String(filename || "note.txt"), String(content || "")]);
+    },
+    // Gets accelerometer data: Promise<{ x, y, z }>
+    getSensorData: function () {
+      return sendAndWait("getSensorData", []);
+    },
     // Authenticates using Fingerprint, Face, or Phone PIN. Returns Promise<boolean>
     authenticate: function (prompt) {
       return sendAndWait("authenticate", [String(prompt || "Verify your identity")]);

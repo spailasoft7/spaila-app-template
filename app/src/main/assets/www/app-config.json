@@ -14,6 +14,11 @@
     "rateApp": true,
     "widgets": true,
     "biometrics": true,
-    "speechToText": true
+    "speechToText": true,
+    "camera": true,
+    "mic": true,
+    "location": true,
+    "files": true,
+    "sensors": true
   }
 }
