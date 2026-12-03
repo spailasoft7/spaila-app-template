@@ -154,12 +154,13 @@
     startSpeechRecognition: function (prompt) {
       return sendAndWait("startSpeechRecognition", [String(prompt || "Speak now...")]);
     },
-    // Saves a text/JSON file to Downloads (Android 10+) or Save As picker (Android 7-9).
-    saveFile: function (filename, content, mimeType) {
+    // Saves a text/JSON/binary file to Downloads (Android 10+) or Save As picker (Android 7-9).
+    saveFile: function (filename, content, mimeType, isBase64) {
       return sendAndWait("saveFile", [
         String(filename || "download.txt"),
         String(content || ""),
-        mimeType ? String(mimeType) : ""
+        mimeType ? String(mimeType) : "",
+        !!isBase64
       ]);
     },
     // Opens Google Play Store to rate this app
@@ -175,4 +176,88 @@
       else { cb.resolve(result); }
     }
   };
+
+  // Automatically intercept standard HTML/JS <a download="..."> clicks (Blob, data:, or local URLs)
+  if (window.SpailaNative && typeof document !== "undefined") {
+    function isDownloadAnchor(el) {
+      if (!el || el.tagName !== "A" || !el.hasAttribute("download")) return false;
+      var raw = (el.getAttribute("href") || "").trim();
+      if (!raw || raw === "#" || raw.indexOf("javascript:") === 0) return false;
+      return true;
+    }
+
+    function pickFilename(el, href, mimeType) {
+      var name = (el.getAttribute("download") || "").trim();
+      if (name) return name;
+      if (href.indexOf("blob:") !== 0 && href.indexOf("data:") !== 0) {
+        var clean = href.split("#")[0].split("?")[0];
+        var last = clean.substring(clean.lastIndexOf("/") + 1);
+        if (last) return last;
+      }
+      if (mimeType && mimeType.indexOf("json") >= 0) return "download.json";
+      if (mimeType && mimeType.indexOf("png") >= 0) return "download.png";
+      if (mimeType && mimeType.indexOf("jpeg") >= 0) return "download.jpg";
+      return "download.txt";
+    }
+
+    function handleAnchorDownload(el) {
+      var href = el.href || el.getAttribute("href");
+      fetch(href)
+        .then(function (res) { return res.blob(); })
+        .then(function (blob) {
+          return new Promise(function (resolve, reject) {
+            var reader = new FileReader();
+            reader.onload = function () {
+              var dataUrl = String(reader.result || "");
+              var comma = dataUrl.indexOf(",");
+              var b64 = comma >= 0 ? dataUrl.slice(comma + 1) : "";
+              resolve({ base64: b64, mimeType: blob.type || "" });
+            };
+            reader.onerror = function () { reject(new Error("Could not read file blob")); };
+            reader.readAsDataURL(blob);
+          });
+        })
+        .then(function (payload) {
+          var filename = pickFilename(el, href, payload.mimeType);
+          return window.Spaila.saveFile(filename, payload.base64, payload.mimeType, true);
+        })
+        .then(function (saved) {
+          window.Spaila.toast("Saved: " + saved);
+        })
+        .catch(function (err) {
+          window.Spaila.toast("Save failed: " + (err && err.message ? err.message : "unknown error"));
+        });
+    }
+
+    // Defer URL.revokeObjectURL briefly so fetch(blobUrl) finishes after a.click()
+    if (window.URL && typeof URL.revokeObjectURL === "function") {
+      var origRevoke = URL.revokeObjectURL;
+      URL.revokeObjectURL = function (url) {
+        setTimeout(function () { origRevoke.call(URL, url); }, 2500);
+      };
+    }
+
+    // Catch programmatic a.click() calls (even when <a> is not appended to document)
+    if (window.HTMLAnchorElement && HTMLAnchorElement.prototype && typeof HTMLAnchorElement.prototype.click === "function") {
+      var origAnchorClick = HTMLAnchorElement.prototype.click;
+      HTMLAnchorElement.prototype.click = function () {
+        if (isDownloadAnchor(this)) {
+          handleAnchorDownload(this);
+          return;
+        }
+        return origAnchorClick.apply(this, arguments);
+      };
+    }
+
+    // Catch user taps on <a download="..."> links in the page
+    document.addEventListener("click", function (e) {
+      if (e.defaultPrevented) return;
+      var target = e.target;
+      var anchor = target && target.closest ? target.closest("a[download]") : null;
+      if (isDownloadAnchor(anchor)) {
+        e.preventDefault();
+        handleAnchorDownload(anchor);
+      }
+    }, false);
+  }
 })();

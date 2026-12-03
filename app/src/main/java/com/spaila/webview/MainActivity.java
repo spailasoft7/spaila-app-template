@@ -111,7 +111,7 @@ public class MainActivity extends FragmentActivity implements TextToSpeech.OnIni
     private int pendingSpeechCallId = -1;
     private ValueCallback<Uri[]> filePathCallback;
     private int pendingSaveCallId = -1;
-    private String pendingSaveContent;
+    private byte[] pendingSaveBytes;
     private String pendingSaveFilename;
     private int pendingCameraCallId = -1;
     private int pendingPhotoPickerCallId = -1;
@@ -485,7 +485,8 @@ public class MainActivity extends FragmentActivity implements TextToSpeech.OnIni
                         callId,
                         args.optString(0, "download.txt"),
                         args.optString(1, ""),
-                        args.optString(2, ""));
+                        args.optString(2, ""),
+                        args.optBoolean(3, false));
 
             }
         } catch (Exception e) {
@@ -992,10 +993,22 @@ public class MainActivity extends FragmentActivity implements TextToSpeech.OnIni
         return "text/plain";
     }
 
-    private void saveFileToDownloads(int callId, String filename, String content, String mimeType) {
+    private void saveFileToDownloads(int callId, String filename, String content, String mimeType, boolean isBase64) {
         String safeName = sanitizeFilename(filename);
         String resolvedMime = inferMimeType(safeName, mimeType);
         String text = content != null ? content : "";
+
+        byte[] dataBytes;
+        try {
+            if (isBase64) {
+                dataBytes = text.isEmpty() ? new byte[0] : Base64.decode(text, Base64.DEFAULT);
+            } else {
+                dataBytes = text.getBytes(StandardCharsets.UTF_8);
+            }
+        } catch (IllegalArgumentException e) {
+            replyError(callId, "Invalid file data");
+            return;
+        }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ContentResolver resolver = getContentResolver();
@@ -1013,7 +1026,7 @@ public class MainActivity extends FragmentActivity implements TextToSpeech.OnIni
                         if (out == null) {
                             throw new IllegalStateException("Could not open output stream");
                         }
-                        out.write(text.getBytes(StandardCharsets.UTF_8));
+                        out.write(dataBytes);
                         out.flush();
                     }
 
@@ -1035,15 +1048,15 @@ public class MainActivity extends FragmentActivity implements TextToSpeech.OnIni
         }
 
         // Android 7-9 (or if MediaStore insert fails): use Storage Access Framework "Save As" picker
-        launchCreateFilePicker(callId, safeName, text, resolvedMime);
+        launchCreateFilePicker(callId, safeName, dataBytes, resolvedMime);
     }
 
-    private void launchCreateFilePicker(int callId, String safeName, String text, String resolvedMime) {
+    private void launchCreateFilePicker(int callId, String safeName, byte[] dataBytes, String resolvedMime) {
         if (pendingSaveCallId != -1) {
             replyError(pendingSaveCallId, "Cancelled by newer save request");
         }
         pendingSaveCallId = callId;
-        pendingSaveContent = text;
+        pendingSaveBytes = dataBytes;
         pendingSaveFilename = safeName;
         try {
             Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
@@ -1053,7 +1066,7 @@ public class MainActivity extends FragmentActivity implements TextToSpeech.OnIni
             startActivityForResult(intent, REQ_CREATE_DOCUMENT);
         } catch (Exception e) {
             pendingSaveCallId = -1;
-            pendingSaveContent = null;
+            pendingSaveBytes = null;
             pendingSaveFilename = null;
             replyError(callId, "Save picker unavailable: " + e.getMessage());
         }
@@ -1096,10 +1109,10 @@ public class MainActivity extends FragmentActivity implements TextToSpeech.OnIni
         }
         if (requestCode == REQ_CREATE_DOCUMENT && pendingSaveCallId != -1) {
             int savedCallId = pendingSaveCallId;
-            String savedContent = pendingSaveContent != null ? pendingSaveContent : "";
+            byte[] savedBytes = pendingSaveBytes != null ? pendingSaveBytes : new byte[0];
             String savedName = pendingSaveFilename != null ? pendingSaveFilename : "download.txt";
             pendingSaveCallId = -1;
-            pendingSaveContent = null;
+            pendingSaveBytes = null;
             pendingSaveFilename = null;
 
             if (resultCode == RESULT_OK && data != null && data.getData() != null) {
@@ -1107,7 +1120,7 @@ public class MainActivity extends FragmentActivity implements TextToSpeech.OnIni
                     if (out == null) {
                         throw new IllegalStateException("Could not open destination file");
                     }
-                    out.write(savedContent.getBytes(StandardCharsets.UTF_8));
+                    out.write(savedBytes);
                     out.flush();
                     withNotificationPermission(() ->
                             NotificationHelper.show(this, "File Saved", savedName + " saved"));
