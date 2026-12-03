@@ -2,12 +2,16 @@ package com.spaila.webview;
 
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Context;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraManager;
+import android.os.Environment;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.os.VibratorManager;
+import android.provider.MediaStore;
 import android.provider.Settings;
 import android.view.WindowManager;
 
@@ -28,6 +32,8 @@ import android.view.View;
 import android.view.ViewTreeObserver;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
+import android.webkit.MimeTypeMap;
+import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -63,6 +69,8 @@ import java.util.Locale;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -80,12 +88,19 @@ public class MainActivity extends FragmentActivity implements TextToSpeech.OnIni
 
     private static final String ORIGIN = "https://appassets.androidplatform.net";
     private static final int REQ_NOTIFICATIONS = 1001;
+    private static final int REQ_SPEECH = 2002;
+    private static final int REQ_FILE_CHOOSER = 2003;
+    private static final int REQ_CREATE_DOCUMENT = 2004;
 
     private WebView webView;
     private final List<Runnable> pendingActions = new ArrayList<>();
     private boolean permissionRequestInFlight = false;
     private boolean pageReady = false;
-    private int pendingSpeechCallId = -1; // true once the page has loaded (or the time limit passed)
+    private int pendingSpeechCallId = -1;
+    private ValueCallback<Uri[]> filePathCallback;
+    private int pendingSaveCallId = -1;
+    private String pendingSaveContent;
+    private String pendingSaveFilename;
     private Handler splashHandler;
     private Runnable splashRunnable;
 
@@ -141,7 +156,7 @@ public class MainActivity extends FragmentActivity implements TextToSpeech.OnIni
             }
         });
 
-        // Handles window.open(...) and links with target="_blank"
+        // Handles window.open(...), target="_blank", and <input type="file">
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
             public boolean onCreateWindow(WebView view, boolean isDialog,
@@ -158,6 +173,28 @@ public class MainActivity extends FragmentActivity implements TextToSpeech.OnIni
                 transport.setWebView(temp);
                 resultMsg.sendToTarget();
                 return true;
+            }
+
+            @Override
+            public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback,
+                                             FileChooserParams fileChooserParams) {
+                if (MainActivity.this.filePathCallback != null) {
+                    MainActivity.this.filePathCallback.onReceiveValue(null);
+                    MainActivity.this.filePathCallback = null;
+                }
+                MainActivity.this.filePathCallback = callback;
+                try {
+                    Intent chooser = buildFileChooserIntent(fileChooserParams);
+                    startActivityForResult(chooser, REQ_FILE_CHOOSER);
+                    return true;
+                } catch (Exception e) {
+                    if (MainActivity.this.filePathCallback != null) {
+                        MainActivity.this.filePathCallback.onReceiveValue(null);
+                        MainActivity.this.filePathCallback = null;
+                    }
+                    Toast.makeText(MainActivity.this, "No file picker available", Toast.LENGTH_SHORT).show();
+                    return false;
+                }
             }
         });
 
@@ -405,6 +442,13 @@ public class MainActivity extends FragmentActivity implements TextToSpeech.OnIni
                 } else {
                     replyError(callId, "Speech-to-text is disabled");
                 }
+
+            } else if (fn.equals("saveFile")) {
+                saveFileToDownloads(
+                        callId,
+                        args.optString(0, "download.txt"),
+                        args.optString(1, ""),
+                        args.optString(2, ""));
 
             }
         } catch (Exception e) {
@@ -725,13 +769,151 @@ public class MainActivity extends FragmentActivity implements TextToSpeech.OnIni
         });
     }
 
+    private Intent buildFileChooserIntent(WebChromeClient.FileChooserParams params) {
+        Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        if (params != null && params.getMode() == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE) {
+            intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        }
+
+        List<String> mimeTypes = new ArrayList<>();
+        if (params != null && params.getAcceptTypes() != null) {
+            for (String raw : params.getAcceptTypes()) {
+                if (raw == null) continue;
+                String t = raw.trim();
+                if (t.isEmpty()) continue;
+                if (t.startsWith(".")) {
+                    // Android document providers often store .json/.txt with varied MIME types;
+                    // keeping */* ensures files like .json are never greyed out.
+                    if (".json".equalsIgnoreCase(t)) {
+                        t = "*/*";
+                    } else {
+                        String mapped = MimeTypeMap.getSingleton()
+                                .getMimeTypeFromExtension(t.substring(1).toLowerCase(Locale.ROOT));
+                        t = (mapped != null && !mapped.isEmpty()) ? mapped : "*/*";
+                    }
+                } else if ("application/json".equalsIgnoreCase(t)) {
+                    t = "*/*";
+                }
+                if (!mimeTypes.contains(t)) {
+                    mimeTypes.add(t);
+                }
+            }
+        }
+
+        if (mimeTypes.isEmpty() || mimeTypes.contains("*/*")) {
+            intent.setType("*/*");
+        } else if (mimeTypes.size() == 1) {
+            intent.setType(mimeTypes.get(0));
+        } else {
+            intent.setType("*/*");
+            intent.putExtra(Intent.EXTRA_MIME_TYPES, mimeTypes.toArray(new String[0]));
+        }
+        return Intent.createChooser(intent, "Choose file");
+    }
+
+    private String sanitizeFilename(String filename) {
+        String safe = (filename == null ? "" : filename.trim())
+                .replaceAll("[\\\\/:*?\"<>|]", "_");
+        if (safe.isEmpty() || ".".equals(safe) || "..".equals(safe)) {
+            return "download.txt";
+        }
+        return safe;
+    }
+
+    private String inferMimeType(String filename, String explicitMime) {
+        if (explicitMime != null && !explicitMime.trim().isEmpty()) {
+            return explicitMime.trim();
+        }
+        int dot = filename.lastIndexOf('.');
+        if (dot >= 0 && dot < filename.length() - 1) {
+            String ext = filename.substring(dot + 1).toLowerCase(Locale.ROOT);
+            if ("json".equals(ext)) return "application/json";
+            if ("txt".equals(ext)) return "text/plain";
+            if ("csv".equals(ext)) return "text/csv";
+            if ("html".equals(ext) || "htm".equals(ext)) return "text/html";
+            if ("md".equals(ext)) return "text/markdown";
+            String mapped = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
+            if (mapped != null && !mapped.isEmpty()) return mapped;
+            return "application/octet-stream";
+        }
+        return "text/plain";
+    }
+
+    private void saveFileToDownloads(int callId, String filename, String content, String mimeType) {
+        String safeName = sanitizeFilename(filename);
+        String resolvedMime = inferMimeType(safeName, mimeType);
+        String text = content != null ? content : "";
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ContentResolver resolver = getContentResolver();
+            Uri insertedUri = null;
+            try {
+                ContentValues values = new ContentValues();
+                values.put(MediaStore.Downloads.DISPLAY_NAME, safeName);
+                values.put(MediaStore.Downloads.MIME_TYPE, resolvedMime);
+                values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+                values.put(MediaStore.Downloads.IS_PENDING, 1);
+
+                insertedUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                if (insertedUri != null) {
+                    try (OutputStream out = resolver.openOutputStream(insertedUri)) {
+                        if (out == null) {
+                            throw new IllegalStateException("Could not open output stream");
+                        }
+                        out.write(text.getBytes(StandardCharsets.UTF_8));
+                        out.flush();
+                    }
+
+                    ContentValues ready = new ContentValues();
+                    ready.put(MediaStore.Downloads.IS_PENDING, 0);
+                    resolver.update(insertedUri, ready, null, null);
+
+                    final String label = safeName;
+                    withNotificationPermission(() ->
+                            NotificationHelper.show(this, "File Saved", label + " saved to Downloads"));
+                    reply(callId, JSONObject.quote("Downloads/" + safeName));
+                    return;
+                }
+            } catch (Exception e) {
+                if (insertedUri != null) {
+                    try { resolver.delete(insertedUri, null, null); } catch (Exception ignored) {}
+                }
+            }
+        }
+
+        // Android 7-9 (or if MediaStore insert fails): use Storage Access Framework "Save As" picker
+        launchCreateFilePicker(callId, safeName, text, resolvedMime);
+    }
+
+    private void launchCreateFilePicker(int callId, String safeName, String text, String resolvedMime) {
+        if (pendingSaveCallId != -1) {
+            replyError(pendingSaveCallId, "Cancelled by newer save request");
+        }
+        pendingSaveCallId = callId;
+        pendingSaveContent = text;
+        pendingSaveFilename = safeName;
+        try {
+            Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType(resolvedMime);
+            intent.putExtra(Intent.EXTRA_TITLE, safeName);
+            startActivityForResult(intent, REQ_CREATE_DOCUMENT);
+        } catch (Exception e) {
+            pendingSaveCallId = -1;
+            pendingSaveContent = null;
+            pendingSaveFilename = null;
+            replyError(callId, "Save picker unavailable: " + e.getMessage());
+        }
+    }
+
     private void startSpeechToText(int callId, String prompt) {
         try {
             Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
             intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
             intent.putExtra(RecognizerIntent.EXTRA_PROMPT, prompt);
             pendingSpeechCallId = callId;
-            startActivityForResult(intent, 2002);
+            startActivityForResult(intent, REQ_SPEECH);
         } catch (Exception e) {
             replyError(callId, "Speech recognition not available: " + e.getMessage());
         }
@@ -740,7 +922,52 @@ public class MainActivity extends FragmentActivity implements TextToSpeech.OnIni
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == 2002 && pendingSpeechCallId != -1) {
+        if (requestCode == REQ_FILE_CHOOSER && filePathCallback != null) {
+            Uri[] results = null;
+            if (resultCode == RESULT_OK && data != null) {
+                if (data.getClipData() != null) {
+                    int count = data.getClipData().getItemCount();
+                    if (count > 0) {
+                        results = new Uri[count];
+                        for (int i = 0; i < count; i++) {
+                            results[i] = data.getClipData().getItemAt(i).getUri();
+                        }
+                    }
+                } else if (data.getData() != null) {
+                    results = new Uri[]{data.getData()};
+                } else {
+                    results = WebChromeClient.FileChooserParams.parseResult(resultCode, data);
+                }
+            }
+            filePathCallback.onReceiveValue(results);
+            filePathCallback = null;
+        }
+        if (requestCode == REQ_CREATE_DOCUMENT && pendingSaveCallId != -1) {
+            int savedCallId = pendingSaveCallId;
+            String savedContent = pendingSaveContent != null ? pendingSaveContent : "";
+            String savedName = pendingSaveFilename != null ? pendingSaveFilename : "download.txt";
+            pendingSaveCallId = -1;
+            pendingSaveContent = null;
+            pendingSaveFilename = null;
+
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                try (OutputStream out = getContentResolver().openOutputStream(data.getData())) {
+                    if (out == null) {
+                        throw new IllegalStateException("Could not open destination file");
+                    }
+                    out.write(savedContent.getBytes(StandardCharsets.UTF_8));
+                    out.flush();
+                    withNotificationPermission(() ->
+                            NotificationHelper.show(this, "File Saved", savedName + " saved"));
+                    reply(savedCallId, JSONObject.quote(savedName));
+                } catch (Exception e) {
+                    replyError(savedCallId, "Save error: " + e.getMessage());
+                }
+            } else {
+                replyError(savedCallId, "Save cancelled");
+            }
+        }
+        if (requestCode == REQ_SPEECH && pendingSpeechCallId != -1) {
             if (resultCode == RESULT_OK && data != null) {
                 ArrayList<String> matches = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
                 if (matches != null && !matches.isEmpty()) {

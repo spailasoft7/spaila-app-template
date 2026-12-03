@@ -131,11 +131,14 @@
     <button onclick="Spaila.flashlight(false)">Flashlight: OFF</button>
   </div>
 
-  <!-- 6. SYSTEM, CLIPBOARD & SHARE -->
+  <!-- 6. SYSTEM, CLIPBOARD, FILES & SHARE -->
   <div class="section">
-    <div class="section-title">📋 Clipboard & Share</div>
+    <div class="section-title">📋 Clipboard, Files & Share</div>
     <button onclick="Spaila.copyToClipboard('Copied text from Spaila template!'); Spaila.toast('Copied to clipboard');">Copy Text</button>
     <button onclick="Spaila.share('Check out my new Android app built with Spaila Soft!')">Open Share Sheet</button>
+    <button class="green" onclick="Spaila.saveFile('spaila-test.json', JSON.stringify({ app: 'Spaila', time: new Date().toISOString() }, null, 2), 'application/json').then(function(res){ Spaila.toast('Saved: ' + res); }).catch(function(e){ Spaila.toast('Save err: ' + e.message); })">Save JSON File to Downloads</button>
+    <button onclick="document.getElementById('fileInput').click()">Test &lt;input type=&quot;file&quot;&gt; Picker</button>
+    <input id="fileInput" type="file" style="display:none" onchange="if(this.files &amp;&amp; this.files[0]) Spaila.toast('Picked: ' + this.files[0].name);">
   </div>
 
   <!-- 7. WIDGET & BACKGROUND -->

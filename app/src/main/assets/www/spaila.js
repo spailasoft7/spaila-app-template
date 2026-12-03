@@ -24,16 +24,23 @@
     });
   }
 
-  // Load local config asynchronously
+  // Load local config asynchronously (resolve relative to spaila.js so subfolders work)
   var _config = {};
   try {
-    fetch('app-config.json').then(function(r){return r.json();}).then(function(c){
+    var _configUrl = "app-config.json";
+    if (document.currentScript && document.currentScript.src) {
+      _configUrl = new URL("app-config.json", document.currentScript.src).href;
+    } else if (window.location && window.location.origin === "https://appassets.androidplatform.net") {
+      _configUrl = "/assets/www/app-config.json";
+    }
+    fetch(_configUrl).then(function (r) { return r.json(); }).then(function (c) {
       _config = c;
       window.Spaila.config = c;
-    }).catch(function(){});
-  } catch(e) {}
+    }).catch(function () {});
+  } catch (e) {}
 
   window.Spaila = {
+    isApp: !!window.SpailaNative,
     config: _config,
     toast: function (text) {
       send("toast", [String(text)]);
@@ -122,6 +129,14 @@
     // Opens voice recognition dialog and returns recognized spoken text as a Promise<string>
     startSpeechRecognition: function (prompt) {
       return sendAndWait("startSpeechRecognition", [String(prompt || "Speak now...")]);
+    },
+    // Saves a text/JSON file to Downloads (Android 10+) or Save As picker (Android 7-9).
+    saveFile: function (filename, content, mimeType) {
+      return sendAndWait("saveFile", [
+        String(filename || "download.txt"),
+        String(content || ""),
+        mimeType ? String(mimeType) : ""
+      ]);
     },
     // Opens Google Play Store to rate this app
     rateApp: function () {
